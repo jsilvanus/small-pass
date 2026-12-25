@@ -9,6 +9,8 @@ import { parseArgs } from 'node:util';
 import { generateKeyPair, keyIdOf } from './crypto.mjs';
 import { startOffer } from './offer.mjs';
 import { fetchTransfer } from './fetch.mjs';
+import { startHumanOffer, validatePin } from './human.mjs';
+import readline from 'node:readline';
 
 const HELP = `small-pass — single-use encrypted handoff over a short-lived HTTP server
 
@@ -30,6 +32,16 @@ Sender (the machine that holds the data):
                --ttl <minutes> (default 60), --name <label>, --allow-any (not recommended).
 
 Exit codes: 0 delivered / fetched, 1 failure, 2 expired, 3 locked (too many bad tokens).
+
+Human mode (a page and a PIN for a person):
+  small-pass offer --human --file <path> --pin-prompt --tls-cert cert.pem --tls-key key.pem
+  small-pass offer --human --stdin --pin-env SP_PIN --tls-cert cert.pem --tls-key key.pem
+      Serves a page at https://<host>:<port>/p/<token>. The person enters the PIN, then
+      presses once. Text is shown once with a copy button; a file is downloaded.
+      The PIN is never printed. Give the link through chat and the PIN another way.
+      --pin-prompt asks on the terminal (preferred). --pin-env reads an env variable.
+      --insecure-http serves plain HTTP for localhost tests only.
+      --allow <ip> is optional here; without it, any address may try the PIN.
 
 Environment: SMALL_PASS_HOME sets the key directory (default ~/.small-pass).
 `;
@@ -75,7 +87,55 @@ async function cmdKeygen() {
   return 0;
 }
 
+async function readPin(values) {
+  if (values['pin-env']) {
+    const v = process.env[values['pin-env']];
+    if (v === undefined) throw new Error(`env variable ${values['pin-env']} is not set`);
+    return validatePin(v);
+  }
+  if (values['pin-prompt']) {
+    if (!process.stdin.isTTY) throw new Error('--pin-prompt needs an interactive terminal');
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    const pin = await new Promise((resolve) => rl.question('PIN for the page (4-12 digits): ', resolve));
+    rl.close();
+    return validatePin(pin.trim());
+  }
+  throw new Error('human mode needs --pin-prompt or --pin-env <VAR>');
+}
+
+async function cmdOfferHuman(values) {
+  const pin = await readPin(values);
+  let input;
+  if (values.file !== undefined) input = { filePath: values.file };
+  else if (values.stdin) input = { text: (await readStdin()).toString('utf8') };
+  else throw new Error('give --file <path> or --stdin');
+  const allow = values.allow ? values.allow.split(',').map((s) => s.trim()).filter(Boolean) : [];
+  const outcome = await startHumanOffer({
+    pin,
+    ...input,
+    name: values.name,
+    host: values.host ?? '127.0.0.1',
+    port: Number(values.port ?? 8443),
+    tlsCert: values['tls-cert'],
+    tlsKey: values['tls-key'],
+    insecureHttp: Boolean(values['insecure-http']),
+    allow,
+    ttlMs: Math.round(Number(values.ttl ?? 60) * 60 * 1000),
+    log: stderr,
+    onReady: (info) => {
+      process.stdout.write(`${JSON.stringify(info)}\n`);
+      stderr(`page ready; the PIN is not printed. Expires ${info.expiresAt}`);
+    },
+  });
+  stderr(`result: ${outcome.outcome} (transfer ${outcome.transferId})`);
+  if (outcome.outcome === 'delivered') return 0;
+  if (outcome.outcome === 'expired') return 2;
+  if (outcome.outcome === 'locked') return 3;
+  return 1;
+}
+
 async function cmdOffer(values) {
+  if (values.human) return cmdOfferHuman(values);
   const recipientPublicKey = parsePublicKey(values.to);
   const allow = values.allow ? values.allow.split(',').map((s) => s.trim()).filter(Boolean) : [];
   const ttlMs = Math.round(Number(values.ttl ?? 60) * 60 * 1000);
@@ -156,6 +216,12 @@ export async function main(argv) {
       out: { type: 'string' },
       stdout: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
+      human: { type: 'boolean' },
+      'pin-env': { type: 'string' },
+      'pin-prompt': { type: 'boolean' },
+      'tls-cert': { type: 'string' },
+      'tls-key': { type: 'string' },
+      'insecure-http': { type: 'boolean' },
     },
   });
   const cmd = positionals[0];

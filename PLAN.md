@@ -66,3 +66,19 @@ Purpose: let an agent on one computer hand a small secret or a file (or a larger
 - Expiry: a tiny TTL ends the offer with outcome `expired`.
 - Integrity: a flipped ciphertext byte fails; a stream with the final chunk removed fails; a wrong private key fails.
 - Lockout: five bad tokens lock the transfer.
+
+## Human mode (a page and a PIN for a person)
+
+Use when an agent must pass something to a person, not to another agent. The person opens a link, enters a PIN, presses once, and then reads the text (with a copy button) or downloads the file. Code: `src/human.mjs`.
+
+How each point is handled:
+
+1. **Phone or another computer, and no WebCrypto.** Browsers offer WebCrypto only on a secure context (HTTPS or localhost). So the page does **not** decrypt anything. The sender decrypts nothing either, because it already holds the plaintext it was given. What protects the content on the way to the person is **TLS**. Human mode refuses plain HTTP unless `--insecure-http` is given, which is for localhost tests only. Use `--tls-cert` and `--tls-key`. A self-signed certificate works, but the browser will warn, so a real certificate or a trusted local CA is better. Copy uses the clipboard API, with a fallback to `execCommand`.
+2. **PIN guessing.** The PIN is 4 to 12 digits, and 6 is recommended. It is compared in constant time. Five wrong PINs lock the transfer (`locked`, exit 3). The PIN is never the only protection: the link carries a 256-bit token as well, and the page is only reachable over TLS. With a 4-digit PIN, an attacker who gets the link gets at most 5 guesses, about 0.05 percent. With 6 digits it is about 0.0005 percent.
+3. **Link and PIN through the same chat.** The PIN is never in the handoff JSON, and nothing the tool prints contains it. The PIN comes from `--pin-prompt` (a person types it on the sender's terminal) or from `--pin-env <VAR>` (a variable that a person sets). **Remaining risk:** if the agent that runs the command sets the PIN or reads it, the agent sees it. Then the link and the PIN together are visible to the agent and the chat, and the protection is the same as for a single secret. The safe way is for the person to type the PIN on the sender's terminal, or to set it in the sender's environment, and to pass only the link through the chat.
+4. **Previews and opening the link use nothing up.** `GET` and `HEAD` on the page return the PIN form and claim nothing. Only a correct PIN, followed by a press of the reveal button, claims the transfer. The button form carries a one-time nonce that the correct-PIN page issues. A wrong or missing nonce gets 403. The first claim closes the server after the response.
+5. **Shown once, nothing cached or logged.** Text is shown once in a read-only box with a copy button. Files are sent as `attachment` downloads. Every page has `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, a per-response CSP nonce, and `noindex`. Nothing about content, PIN or token is logged. Human mode files are limited to 50 MB; use the agent path for larger files.
+
+Human mode does **not** use the agent-to-agent encryption. The sender is trusted to hold the plaintext in memory, which is why the sender's machine must be the one that keeps the data.
+
+Test coverage: `test/human.test.mjs` covers the PIN not leaking into the handoff, views using nothing up, wrong PINs and locking, the one-time nonce, text escaping, file download with a safe name, a wrong token path, expiry, refusal of plain HTTP, and a TLS page with a made-up self-signed certificate.

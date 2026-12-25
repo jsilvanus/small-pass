@@ -53,3 +53,17 @@ npm test
 ```
 
 The tests use made-up data only.
+
+## Human mode: a page and a PIN for a person
+
+On the sender's machine, with a TLS certificate and key (PEM files, for example from openssl):
+
+```powershell
+node bin/small-pass.mjs offer --human --stdin --pin-prompt --host 0.0.0.0 --port 8443 --tls-cert .\cert.pem --tls-key .\key.pem --allow <person-ip>
+```
+
+Use `--file <path>` instead of `--stdin` for a file. `--pin-prompt` asks for the PIN on the terminal, so the agent does not see it. `--pin-env <VAR>` reads the PIN from an environment variable that a person set. `--allow` is optional here.
+
+The command prints `{"transferId","url","expiresAt"}`, with no PIN. Pass the `url` through chat and tell the person the PIN separately. The person opens the link, enters the PIN, and presses once. Text is shown once with a copy button, and a file is downloaded.
+
+Use `--insecure-http` instead of the certificate only for localhost tests. Plain HTTP on a LAN exposes the PIN and the secret.
