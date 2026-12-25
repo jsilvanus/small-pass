@@ -10,6 +10,7 @@ import { generateKeyPair, keyIdOf } from './crypto.mjs';
 import { startOffer } from './offer.mjs';
 import { fetchTransfer } from './fetch.mjs';
 import { startHumanOffer, validatePin } from './human.mjs';
+import { startDrop } from './drop.mjs';
 import readline from 'node:readline';
 
 const HELP = `small-pass — single-use encrypted handoff over a short-lived HTTP server
@@ -42,6 +43,14 @@ Human mode (a page and a PIN for a person):
       --pin-prompt asks on the terminal (preferred). --pin-env reads an env variable.
       --insecure-http serves plain HTTP for localhost tests only.
       --allow <ip> is optional here; without it, any address may try the PIN.
+
+Drop (a person sends text or a file to this agent):
+  small-pass drop --pin-prompt --out-dir <folder> --tls-cert cert.pem --tls-key key.pem
+      Prints {"kind":"drop","transferId","url","expiresAt","maxBytes"}. The person opens the
+      url, enters the PIN, and sends. The file is saved in --out-dir; the final line on
+      stdout is {"outcome":"received","path","size","sha256","transferId"}.
+      Options: --max-mb (default 100), --ttl <minutes> (default 60), --allow <ip>.
+      The PIN is not printed. --insecure-http is for localhost tests only.
 
 Environment: SMALL_PASS_HOME sets the key directory (default ~/.small-pass).
 `;
@@ -129,6 +138,33 @@ async function cmdOfferHuman(values) {
   });
   stderr(`result: ${outcome.outcome} (transfer ${outcome.transferId})`);
   if (outcome.outcome === 'delivered') return 0;
+  if (outcome.outcome === 'expired') return 2;
+  if (outcome.outcome === 'locked') return 3;
+  return 1;
+}
+
+async function cmdDrop(values) {
+  const pin = await readPin(values);
+  const outcome = await startDrop({
+    pin,
+    host: values.host ?? '127.0.0.1',
+    port: Number(values.port ?? 8443),
+    tlsCert: values['tls-cert'],
+    tlsKey: values['tls-key'],
+    insecureHttp: Boolean(values['insecure-http']),
+    outDir: values['out-dir'] ? path.resolve(values['out-dir']) : process.cwd(),
+    maxBytes: Math.round(Number(values['max-mb'] ?? 100) * 1024 * 1024),
+    allow: values.allow ? values.allow.split(',').map((s) => s.trim()).filter(Boolean) : [],
+    ttlMs: Math.round(Number(values.ttl ?? 60) * 60 * 1000),
+    log: stderr,
+    onReady: (info) => {
+      process.stdout.write(`${JSON.stringify(info)}\n`);
+      stderr(`drop ready; the PIN is not printed. Expires ${info.expiresAt}`);
+    },
+  });
+  // Never print content: only the path, size, hash and id.
+  process.stdout.write(`${JSON.stringify(outcome)}\n`);
+  if (outcome.outcome === 'received') return 0;
   if (outcome.outcome === 'expired') return 2;
   if (outcome.outcome === 'locked') return 3;
   return 1;
@@ -222,6 +258,8 @@ export async function main(argv) {
       'tls-cert': { type: 'string' },
       'tls-key': { type: 'string' },
       'insecure-http': { type: 'boolean' },
+      'out-dir': { type: 'string' },
+      'max-mb': { type: 'string' },
     },
   });
   const cmd = positionals[0];
@@ -233,6 +271,7 @@ export async function main(argv) {
     if (cmd === 'keygen') return await cmdKeygen(values);
     if (cmd === 'offer') return await cmdOffer(values);
     if (cmd === 'fetch') return await cmdFetch(values);
+    if (cmd === 'drop') return await cmdDrop(values);
     stderr(`unknown command: ${cmd}`);
     return 1;
   } catch (err) {

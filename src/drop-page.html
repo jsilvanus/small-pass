@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Send to the office</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 1rem; line-height: 1.5; color: #111; background: #fff; }
+  main { max-width: 34rem; margin: 0 auto; }
+  h1 { font-size: 1.4rem; margin: .5rem 0 1rem; }
+  label { display: block; margin: .75rem 0 .25rem; font-weight: 600; }
+  input[type=text], input[type=password], textarea { width: 100%; box-sizing: border-box; font-size: 1.1rem; padding: .6rem; }
+  input#pin { letter-spacing: .25em; max-width: 14ch; }
+  textarea { min-height: 9rem; font-family: inherit; }
+  input[type=file] { font-size: 1rem; }
+  button { font-size: 1.1rem; padding: .7rem 1.2rem; margin-top: .9rem; width: 100%; border: 0; border-radius: .5rem; background: #1f4e9c; color: #fff; }
+  button:disabled { background: #888; }
+  progress { width: 100%; height: 1rem; margin-top: .75rem; }
+  .note { color: #555; font-size: .95rem; }
+  .err { color: #b00020; font-weight: 600; min-height: 1.4em; }
+  .status { min-height: 1.4em; margin-top: .4rem; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main id="drop-page">
+  <h1>Send to the office</h1>
+
+  <section id="pin-step">
+    <p class="note">Enter the PIN you were given. The link alone does not open anything.</p>
+    <label for="pin">PIN</label>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="12">
+    <button id="unlock" type="button">Continue</button>
+  </section>
+
+  <section id="send-step" hidden>
+    <p class="note">Type a text, or pick a file or a photo. Use one or the other.</p>
+    <label for="text">Text</label>
+    <textarea id="text" placeholder="Type here"></textarea>
+    <label for="file">File or photo</label>
+    <input id="file" type="file">
+    <button id="send" type="button">Send</button>
+    <progress id="bar" max="1" value="0"></progress>
+    <p id="status" class="status"></p>
+  </section>
+
+  <section id="done-step" hidden>
+    <h2 id="done"></h2>
+  </section>
+
+  <p id="msg" class="err" role="alert"></p>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

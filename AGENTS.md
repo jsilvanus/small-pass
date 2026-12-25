@@ -18,6 +18,14 @@ Placeholders below, to replace with real values: `<receiver-ip>`, `<sender-ip>`,
 
 ## 1. Install (each machine, once)
 
+After the first npm release, run any command without installing, with a pinned version:
+
+```bash
+npx --yes small-pass@0.1.0 keygen
+```
+
+Before that release, use the git clone below. Every command in this guide works either way: replace `node bin/small-pass.mjs` with `npx --yes small-pass@0.1.0`.
+
 ```powershell
 git clone https://github.com/jsilvanus/small-pass.git
 cd small-pass
@@ -52,6 +60,15 @@ Use `--stdin` instead of `--file` to read the data from standard input. Run this
 $env:SMALL_PASS_TOKEN = "<token>"
 node bin/small-pass.mjs fetch --url <url> --key <keyId> --out <path-for-received-file>
 ```
+
+Bash (Git Bash, Linux, macOS):
+
+```bash
+export SMALL_PASS_TOKEN='<token>'
+node bin/small-pass.mjs fetch --url <url> --key <keyId> --out ./received.bin
+```
+
+Bash, after publish: `npx --yes small-pass@0.1.0 fetch ...`.
 
 Use `--stdout` instead of `--out` to pipe the plaintext into another command. Status goes to stderr as JSON with `transferId`, `bytes` and `chunks`. Compare `transferId` with the sender's line; if they differ, you hold a different transfer.
 
@@ -182,6 +199,48 @@ When the transfer is over, check `stdout` and `stderr` of the offer. It exits by
 
 ## 7. What is tested, and what is not
 
-Tested on a Windows machine (Bonum) with Node 24: 20 unit and integration tests, including a multi-chunk file round trip, single use, the allow list, expiry, lockout, tampering, truncation, a wrong key, the human page with a PIN and a press, a file download, and TLS with a made-up self-signed certificate. A real browser on localhost over HTTP showed the PIN page and the one-time secret page with a copy button.
+Tested on a Windows machine with Node 24: 20 unit and integration tests, including a multi-chunk file round trip, single use, the allow list, expiry, lockout, tampering, truncation, a wrong key, the human page with a PIN and a press, a file download, and TLS with a made-up self-signed certificate. A real browser on localhost over HTTP showed the PIN page and the one-time secret page with a copy button.
 
 Not tested: the SSH reverse and local tunnels, the VPS proxy with a real certificate, a phone, and two computers talking across a LAN. Treat the tunnel sections as untested until someone runs them.
+
+## 8. Drop: a person sends text or a file to this agent
+
+Use this when a person (usually on a phone) must send something to the agent. The agent opens a drop, gives the person the link, and gives the PIN separately. The person enters the PIN, types text or picks a file or photo, and sends. The data goes straight into a file on this agent's computer. The agent sees the path, size, SHA-256 and transferId, never the content.
+
+Limits: 100 MB by default; 60 minutes; 10 minutes without progress ends it; five wrong PINs lock it. A drop needs HTTPS for the phone (a secure browser context). `--insecure-http` is for localhost tests only.
+
+### Agent: open the drop
+
+PowerShell:
+
+```powershell
+node bin/small-pass.mjs drop --pin-prompt --out-dir <folder> --host 0.0.0.0 --port 8443 --tls-cert <cert.pem> --tls-key <key.pem>
+```
+
+Bash:
+
+```bash
+node bin/small-pass.mjs drop --pin-prompt --out-dir ./inbox --host 0.0.0.0 --port 8443 --tls-cert ./cert.pem --tls-key ./key.pem
+```
+
+`--pin-prompt` asks the PIN on the terminal, so this agent never sees it. `--pin-env <VAR>` reads it from a variable a person set. Run the command in the background. Its first stdout line is JSON with `url`, `transferId` and `expiresAt`. Pass the `url` through chat, and tell the person the PIN in another way.
+
+### Agent: wait for the result
+
+The last stdout line, once the person has sent it, is:
+
+```json
+{"outcome":"received","transferId":"<transferId>","path":"<path>","size":123,"sha256":"<hex>"}
+```
+
+Use `path` only. Do not print or open the file for the chat. Other outcomes: `expired` (exit 2), `locked` (exit 3). A drop that expires or is abandoned deletes its partial file.
+
+### Person: what they do
+
+Open the link, enter the PIN, type text or pick a file, press Send. Wait for "Received." The page can be closed then.
+
+### Notes
+
+- The page is served from the agent's own host. A proxy in front of it (see section 4) can see what the person types, because the page is served through it. Use the sender-side tunnel only with a proxy you trust.
+- The upload is split into 1 MiB parts, each encrypted in the browser before it is sent. A dropped connection resumes from the last part.
+- `--allow <ip>` is optional. Through a tunnel it cannot identify the person (see section 4).

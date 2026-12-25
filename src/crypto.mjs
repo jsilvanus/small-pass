@@ -43,11 +43,11 @@ function privateKeyFromB64(b64) {
   return createPrivateKey({ key: Buffer.from(b64, 'base64'), format: 'der', type: 'pkcs8' });
 }
 
-function deriveKey(sharedSecret, salt) {
+export function deriveKey(sharedSecret, salt) {
   return Buffer.from(hkdfSync('sha256', sharedSecret, salt, KDF_INFO, 32));
 }
 
-function nonceFor(baseNonce, index) {
+export function nonceFor(baseNonce, index) {
   const nonce = Buffer.from(baseNonce);
   const ctr = Buffer.alloc(8);
   ctr.writeBigUInt64BE(BigInt(index));
@@ -55,7 +55,7 @@ function nonceFor(baseNonce, index) {
   return nonce;
 }
 
-function aadFor(headerBytes, index, final) {
+export function aadFor(headerBytes, index, final) {
   const tail = Buffer.alloc(9);
   tail.writeBigUInt64BE(BigInt(index), 0);
   tail[8] = final ? 1 : 0;

@@ -46,7 +46,7 @@ Purpose: let an agent on one computer hand a small secret or a file (or a larger
 
 ## Out of scope (for now)
 
-- Publishing to npm, installing on the Pi or the operator PC (not asked for).
+- Publishing to npm, installing on any other machine (not asked for).
 - Multi-file bundles, resumable transfers, and TLS certificates. These are follow-ups if Juha asks.
 
 ## Implementation layout
