@@ -82,3 +82,21 @@ How each point is handled:
 Human mode does **not** use the agent-to-agent encryption. The sender is trusted to hold the plaintext in memory, which is why the sender's machine must be the one that keeps the data.
 
 Test coverage: `test/human.test.mjs` covers the PIN not leaking into the handoff, views using nothing up, wrong PINs and locking, the one-time nonce, text escaping, file download with a safe name, a wrong token path, expiry, refusal of plain HTTP, and a TLS page with a made-up self-signed certificate.
+
+## Drop mode (a person sends to an agent)
+
+The agent opens a **drop**: a single-use page with a link and a PIN, a time limit, a size limit, and a lockout after wrong PINs. The person opens the page on a phone or a computer, enters the PIN, types text or picks a file (a photo from the gallery works too), and sends. Code: `src/drop.mjs` (receiver on the agent's machine) and `src/drop-client.mjs` (the browser module, which is also imported by the tests).
+
+Decisions:
+
+1. **Keys.** The drop creates a fresh P-256 key pair in memory when it starts. The public key is served by the drop itself (`GET /d/<token>/info`). The browser makes an ephemeral P-256 key pair per upload, runs ECDH, then HKDF-SHA256 (info `small-pass v1 file key`, random salt) and AES-256-GCM. P-256 is used instead of X25519 because WebCrypto supports P-256 in current Android Chrome and iPhone Safari. X25519 support in mobile WebCrypto is not something to rely on. The private key never leaves the agent's process and is not stored on disk.
+2. **Wire format.** The same framing as agent mode: the header is the JSON the browser sends at `init` (its exact bytes are the AAD of every chunk), and each chunk is AES-GCM with nonce = base nonce XOR chunk index, AAD = header bytes + index + final flag. Chunks are 1 MiB. Each chunk is its own request (`POST /d/<token>/chunk/<index>`), not one multipart form. Large files do not need to fit in phone memory.
+3. **Resume.** The server accepts chunks strictly in order. A repeat of an index it already has is acknowledged and skipped, which covers a response lost after the write. A gap gets `409`. The page retries a failed chunk every 2 s, for up to 10 minutes without progress, and asks `GET /d/<token>/status` where to continue. A reload means entering the PIN again; the server returns the same session while the drop is open, so the upload resumes.
+4. **PIN and lockout.** The PIN is 4 to 12 digits, compared in constant time. Five wrong PINs lock the drop. Opening the page or `GET /info` uses nothing up. Only a correct PIN starts a session, and only a complete, verified upload is delivered.
+5. **Where the data goes.** Each verified chunk is written at once to `.small-pass-<transferId>.part` in the output folder. When the last chunk verifies and the size matches, the file is renamed to a cleaned, unused name (never overwritten). Text becomes `drop-<transferId>.txt`. The agent gets only the path, size, SHA-256 and transferId, never the content.
+6. **Failure.** A drop that expires, locks, or is idle for 10 minutes deletes its partial file. A completed drop closes the server.
+7. **Limits we accept.**
+   - The browser trusts the public key served by the drop. A proxy or anyone with control of the page could substitute a key. That is why HTTPS is required (WebCrypto needs a secure context anyway), and why the page should be served from a host the agent controls.
+   - A proxy that terminates TLS can read the plaintext of what the person types, because the browser encrypts only after the page is loaded from it. The proxy must be trusted, as with human mode.
+   - PIN guessing is limited to five tries. A short PIN still gives an attacker who has the link only five guesses.
+8. **HTTPS.** A drop needs `--tls-cert`/`--tls-key`, or `--insecure-http` for localhost tests (where browsers treat the origin as secure).
