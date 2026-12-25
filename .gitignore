@@ -1,0 +1,4 @@
+node_modules/
+*.part
+*.key
+.env
