@@ -67,3 +67,7 @@ Use `--file <path>` instead of `--stdin` for a file. `--pin-prompt` asks for the
 The command prints `{"transferId","url","expiresAt"}`, with no PIN. Pass the `url` through chat and tell the person the PIN separately. The person opens the link, enters the PIN, and presses once. Text is shown once with a copy button, and a file is downloaded.
 
 Use `--insecure-http` instead of the certificate only for localhost tests. Plain HTTP on a LAN exposes the PIN and the secret.
+
+## Guides for agents
+
+See [AGENTS.md](AGENTS.md) for exact commands on both sides, the page and PIN flow, and SSH tunnel setups. CLAUDE.md points to it.
