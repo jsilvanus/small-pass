@@ -100,46 +100,74 @@ export function createSealer({ recipientPublicKey, name }) {
   const len = Buffer.alloc(4);
   len.writeUInt32BE(headerBytes.length);
 
+  let used = false;
+
   return {
     header: Buffer.concat([len, headerBytes]),
     async *frames(source) {
-      let buf = Buffer.alloc(0);
+      if (used) throw new Error('sealer already used');
+      used = true;
+      const queue = [];
+      let queuedLen = 0;
       let index = 0;
+      const take = (n) => {
+        const merged = queue.length === 1 ? queue[0] : Buffer.concat(queue, queuedLen);
+        const out = merged.subarray(0, n);
+        const rest = merged.subarray(n);
+        queue.length = 0;
+        if (rest.length > 0) queue.push(rest);
+        queuedLen = rest.length;
+        return out;
+      };
       for await (const part of source) {
-        buf = Buffer.concat([buf, Buffer.from(part)]);
-        while (buf.length > CHUNK_SIZE) {
-          yield sealFrame(buf.subarray(0, CHUNK_SIZE), index++, false, key, baseNonce, headerBytes);
-          buf = buf.subarray(CHUNK_SIZE);
+        const buf = Buffer.isBuffer(part) ? part : Buffer.from(part);
+        if (buf.length === 0) continue;
+        queue.push(buf);
+        queuedLen += buf.length;
+        while (queuedLen > CHUNK_SIZE) {
+          yield sealFrame(take(CHUNK_SIZE), index++, false, key, baseNonce, headerBytes);
         }
       }
-      yield sealFrame(buf, index, true, key, baseNonce, headerBytes);
+      const tail = queuedLen === 0 ? Buffer.alloc(0) : (queue.length === 1 ? queue[0] : Buffer.concat(queue, queuedLen));
+      yield sealFrame(tail, index, true, key, baseNonce, headerBytes);
     },
   };
 }
 
-/** Reads exact byte counts from an async iterable of chunks. */
+/** Reads exact byte counts from an async iterable of chunks without quadratic copying. */
 function makeReader(iterable) {
   const it = iterable[Symbol.asyncIterator]();
-  let buf = Buffer.alloc(0);
+  const queue = [];
+  let queuedLen = 0;
   let done = false;
   async function fill(n) {
-    while (buf.length < n && !done) {
+    while (queuedLen < n && !done) {
       const r = await it.next();
       if (r.done) done = true;
-      else buf = Buffer.concat([buf, Buffer.from(r.value)]);
+      else {
+        const chunk = Buffer.isBuffer(r.value) ? r.value : Buffer.from(r.value);
+        if (chunk.length > 0) {
+          queue.push(chunk);
+          queuedLen += chunk.length;
+        }
+      }
     }
   }
   return {
     async readExact(n) {
       await fill(n);
-      if (buf.length < n) throw new Error('input ended early (truncated transfer)');
-      const out = Buffer.from(buf.subarray(0, n));
-      buf = buf.subarray(n);
+      if (queuedLen < n) throw new Error('input ended early (truncated transfer)');
+      const merged = queue.length === 1 ? queue[0] : Buffer.concat(queue, queuedLen);
+      const out = Buffer.from(merged.subarray(0, n));
+      const rest = merged.subarray(n);
+      queue.length = 0;
+      if (rest.length > 0) queue.push(rest);
+      queuedLen = rest.length;
       return out;
     },
     async atEnd() {
       await fill(1);
-      return buf.length === 0 && done;
+      return queuedLen === 0 && done;
     },
   };
 }
@@ -156,20 +184,30 @@ export async function decryptStream(source, privateKeyB64, sink) {
   if (hlen === 0 || hlen > MAX_HEADER) throw new Error('bad header length');
   const headerBytes = await reader.readExact(hlen);
   const meta = JSON.parse(headerBytes.toString('utf8'));
+  if (!meta || typeof meta !== 'object') throw new Error('bad header');
   if (meta.v !== VERSION || meta.alg !== ALG) throw new Error('unsupported transfer format');
-  if (!(meta.chunkSize > 0 && meta.chunkSize <= CHUNK_SIZE)) throw new Error('bad chunk size');
+  if (!Number.isInteger(meta.chunkSize) || meta.chunkSize <= 0 || meta.chunkSize > CHUNK_SIZE) {
+    throw new Error('bad chunk size');
+  }
+  if (typeof meta.epk !== 'string' || typeof meta.salt !== 'string' || typeof meta.nonce !== 'string') {
+    throw new Error('bad header key material');
+  }
+  const salt = Buffer.from(meta.salt, 'base64');
+  const baseNonce = Buffer.from(meta.nonce, 'base64');
+  if (salt.length !== 32) throw new Error('bad salt length');
+  if (baseNonce.length !== 12) throw new Error('bad nonce length');
 
   const shared = diffieHellman({
     privateKey: privateKeyFromB64(privateKeyB64),
     publicKey: createPublicKey({ key: Buffer.from(meta.epk, 'base64'), format: 'der', type: 'spki' }),
   });
-  const key = deriveKey(shared, Buffer.from(meta.salt, 'base64'));
-  const baseNonce = Buffer.from(meta.nonce, 'base64');
+  const key = deriveKey(shared, salt);
 
   let index = 0;
   let bytes = 0;
   for (;;) {
     const fh = await reader.readExact(5);
+    if (fh[0] !== 0 && fh[0] !== 1) throw new Error('bad final flag');
     const final = fh[0] === 1;
     const bodyLen = fh.readUInt32BE(1);
     if (bodyLen < TAG_LEN || bodyLen > meta.chunkSize + TAG_LEN) throw new Error('bad frame length');

@@ -168,7 +168,7 @@ A browser on a phone needs HTTPS for the page to be a secure context. Put a TLS-
 }
 ```
 
-Do not forward plain HTTP from the internet to the port. Open only 443, and only for this hostname. The person then opens `https://<public-hostname>/p/<token>`, enters the PIN, and presses once. Every request reaches the tool from `127.0.0.1` (the proxy), so run human mode with `--allow 127.0.0.1` or without `--allow`. The PIN, the token and the single use still apply.
+Do not forward plain HTTP from the internet to the port. Open only 443, and only for this hostname. Disable access logging on this temporary route so the capability token in `/p/<token>` or `/d/<token>` is not persisted in proxy logs. The person then opens `https://<public-hostname>/p/<token>`, enters the PIN, and presses once. Every request reaches the tool from `127.0.0.1` (the proxy), so run human mode with `--allow 127.0.0.1` or without `--allow`. The PIN, the token and the single use still apply.
 
 ### Closing up
 

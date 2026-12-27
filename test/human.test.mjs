@@ -1,13 +1,15 @@
 // Human-mode tests with made-up data only. Run: npm test
 
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { startHumanOffer } from '../src/human.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'small-pass-human-'));
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const PIN = '4821';
 
 function offer(opts) {
@@ -134,4 +136,44 @@ test('HTTPS: the page is served over TLS with a made-up self-signed certificate'
     });
   }
   assert.equal((await result).outcome, 'locked');
+});
+
+test('partial TLS options (only cert or only key) are refused', async () => {
+  await assert.rejects(startHumanOffer({ pin: PIN, text: 'x', tlsCert: '/nonexistent.crt' }), /both --tls-cert and --tls-key/);
+  await assert.rejects(startHumanOffer({ pin: PIN, text: 'x', tlsKey: '/nonexistent.key' }), /both --tls-cert and --tls-key/);
+});
+
+test('a keep-alive connection cannot brute-force PINs after lockout', async () => {
+  const { info, result } = await offer({ text: 'made-up-keepalive-secret' });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const postPin = (pin) => new Promise((resolve, reject) => {
+    const req = http.request(`${info.url}/pin`, {
+      method: 'POST',
+      agent,
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    }, (res) => {
+      let data = '';
+      res.on('data', (c) => (data += c));
+      res.on('end', () => resolve({ status: res.statusCode, data }));
+    });
+    req.on('error', reject);
+    req.end(`pin=${pin}`);
+  });
+  try {
+    for (let i = 0; i < 5; i++) await postPin('0000');
+    assert.equal((await result).outcome, 'locked');
+    await assert.rejects(async () => {
+      const r = await postPin(PIN);
+      if (r.status === 410 || !r.data.includes('name="nonce"')) throw new Error('blocked');
+    });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('a disallowed address gets 403 in human mode', async () => {
+  const { info, result } = await offer({ text: 'x', allow: ['10.255.255.1'], ttlMs: 200 });
+  const res = await fetch(info.url);
+  assert.equal(res.status, 403);
+  assert.equal((await result).outcome, 'expired');
 });

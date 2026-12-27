@@ -15,7 +15,7 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { transferIdOf } from './offer.mjs';
+import { formatUrlHost, normalizeIp, transferIdOf } from './offer.mjs';
 
 const MAX_WRONG_PIN = 5;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -34,14 +34,29 @@ function esc(s) {
 }
 
 function safeFileName(name) {
-  return (path.basename(name || 'download.bin').replace(/[^A-Za-z0-9._-]/g, '_') || 'download.bin').slice(0, 120);
+  const cleaned = path.basename(name || 'download.bin')
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .replace(/^\.+/, '');
+  return (cleaned || 'download.bin').slice(0, 120);
 }
 
 function csp(nonce) {
   return `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`;
 }
 
-function htmlPage(title, body, nonce) {
+function htmlPage(title, body, nonce, includeCopyScript = false) {
+  const script = includeCopyScript
+    ? `<script nonce="${nonce}">
+document.querySelectorAll('[data-copy]').forEach(function (b) {
+  b.addEventListener('click', async function () {
+    var t = document.getElementById(b.getAttribute('data-copy'));
+    t.select();
+    try { await navigator.clipboard.writeText(t.value); } catch (e) { document.execCommand('copy'); }
+    b.textContent = 'Copied';
+  });
+});
+</script>`
+    : '';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>${esc(title)}</title>
@@ -53,40 +68,53 @@ button{font-size:1rem;padding:.5rem 1rem;margin-top:.5rem}
 .err{color:#b00020}.note{color:#555}
 </style></head><body>
 ${body}
-<script nonce="${nonce}">
-document.querySelectorAll('[data-copy]').forEach(function (b) {
-  b.addEventListener('click', async function () {
-    var t = document.getElementById(b.getAttribute('data-copy'));
-    t.select();
-    try { await navigator.clipboard.writeText(t.value); } catch (e) { document.execCommand('copy'); }
-    b.textContent = 'Copied';
-  });
-});
-</script></body></html>`;
+${script}</body></html>`;
 }
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let ended = false;
     const parts = [];
     req.on('data', (c) => {
       size += c.length;
       if (size > MAX_BODY) {
+        ended = true;
         reject(new Error('body too large'));
         req.destroy();
       } else parts.push(c);
     });
-    req.on('end', () => resolve(new URLSearchParams(Buffer.concat(parts).toString('utf8'))));
-    req.on('error', reject);
+    req.on('end', () => {
+      ended = true;
+      resolve(new URLSearchParams(Buffer.concat(parts).toString('utf8')));
+    });
+    req.on('error', (err) => {
+      ended = true;
+      reject(err);
+    });
+    req.on('close', () => {
+      if (!ended) reject(new Error('client disconnected'));
+    });
   });
+}
+
+function plain(res, code, text, extra = {}) {
+  res.writeHead(code, {
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    ...extra,
+  });
+  res.end(text);
 }
 
 /**
  * Starts a human-mode offer.
  *
- * Options: recipientName (label shown on the page), text (Buffer) or filePath, pin (string),
+ * Options: name (label shown on the page), text (string or Buffer) or filePath, pin (string),
  *   host, port, tlsCert + tlsKey (PEM file paths) or insecureHttp, allow (optional IP list),
- *   ttlMs (default 60 min), log, onReady.
+ *   ttlMs (default 60 min), signal (optional AbortSignal), log, onReady.
  * onReady gets { transferId, url, expiresAt, kind }. The PIN is never passed to onReady.
  * Resolves with { outcome, transferId } where outcome is delivered | failed | expired | locked.
  */
@@ -103,15 +131,20 @@ export async function startHumanOffer(opts) {
     insecureHttp = false,
     allow = [],
     ttlMs = 60 * 60 * 1000,
+    signal,
     log = () => {},
     onReady = () => {},
   } = opts;
 
   validatePin(pin);
-  if (!tlsCert && !tlsKey && !insecureHttp) {
+  if (Boolean(tlsCert) !== Boolean(tlsKey)) {
+    throw new Error('human mode needs both --tls-cert and --tls-key');
+  }
+  if (!tlsCert && !insecureHttp) {
     throw new Error('human mode needs --tls-cert and --tls-key (or --insecure-http for localhost tests only)');
   }
   if ((text === undefined) === (filePath === undefined)) throw new Error('give exactly one of text or filePath');
+  if (!(Number.isFinite(ttlMs) && ttlMs > 0)) throw new Error('ttlMs must be a positive number');
 
   let kind;
   let body;
@@ -133,21 +166,22 @@ export async function startHumanOffer(opts) {
   const tokenBuf = Buffer.from(token);
   const transferId = transferIdOf(token);
   const pinBuf = Buffer.from(pin);
-  const allowSet = new Set(allow.map((ip) => (ip.startsWith('::ffff:') ? ip.slice(7) : ip)));
+  const allowSet = new Set(allow.map(normalizeIp));
 
-  let state = 'open'; // open -> unlocked (correct PIN, awaiting press) -> claimed -> done
+  let state = 'open'; // open -> unlocked (correct PIN, awaiting press) -> claimed -> delivered | failed | expired | locked
   let wrongPins = 0;
+  let inFlightPin = false;
   let revealNonce = null;
   let settled = false;
   let timer;
   let resolveResult;
   const result = new Promise((r) => (resolveResult = r));
 
-  const serverHandler = async (req, res) => {
-    const ip = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  const route = async (req, res) => {
+    const ip = normalizeIp(req.socket.remoteAddress);
     if (allowSet.size && !allowSet.has(ip)) {
       log(`refused ${ip}: address not allowed`);
-      res.writeHead(403); return res.end('forbidden');
+      return plain(res, 403, 'forbidden');
     }
     const url = new URL(req.url || '/', 'http://x');
     const parts = url.pathname.split('/').filter(Boolean); // ['p', token, action?]
@@ -165,33 +199,54 @@ export async function startHumanOffer(opts) {
     };
 
     if (parts[0] !== 'p' || parts.length < 2 || parts.length > 3) {
-      res.writeHead(404); return res.end('not found');
+      return plain(res, 404, 'not found');
     }
     const given = Buffer.from(parts[1]);
     if (given.length !== tokenBuf.length || !timingSafeEqual(given, tokenBuf)) {
-      res.writeHead(404); return res.end('not found');
+      return plain(res, 404, 'not found');
+    }
+    if (settled) {
+      return send(410, htmlPage('Gone', '<p>This link is no longer available.</p>', nonce), { connection: 'close' });
     }
     const action = parts[2];
 
     // Viewing the page (also link previews) never uses up the transfer.
     if (req.method === 'HEAD' && !action) return send(200, '', {});
     if (req.method === 'GET' && !action) {
-      if (state === 'claimed' || state === 'done') return send(410, htmlPage('Gone', '<p>This link has already been used.</p>', nonce), {});
+      if (state === 'claimed' || state === 'delivered') {
+        return send(410, htmlPage('Gone', '<p>This link has already been used.</p>', nonce), { connection: 'close' });
+      }
       return send(200, htmlPage('Secret', pinForm(), nonce), {});
     }
 
     if (req.method === 'POST' && action === 'pin') {
-      if (state !== 'open' && state !== 'unlocked') return send(410, htmlPage('Gone', '<p>This link has already been used.</p>', nonce));
+      if (settled || (state !== 'open' && state !== 'unlocked')) {
+        return send(410, htmlPage('Gone', '<p>This link has already been used.</p>', nonce), { connection: 'close' });
+      }
+      if (inFlightPin) {
+        return plain(res, 429, 'try again');
+      }
+      inFlightPin = true;
       let form;
-      try { form = await readBody(req); } catch { res.writeHead(413); return res.end('too large'); }
+      try {
+        form = await readBody(req);
+      } catch {
+        inFlightPin = false;
+        return plain(res, 413, 'too large');
+      }
+      inFlightPin = false;
+      if (settled || (state !== 'open' && state !== 'unlocked')) {
+        return send(410, htmlPage('Gone', '<p>This link is no longer available.</p>', nonce), { connection: 'close' });
+      }
       const tryPin = Buffer.from(form.get('pin') || '');
       const ok = tryPin.length === pinBuf.length && timingSafeEqual(tryPin, pinBuf);
       if (!ok) {
         wrongPins++;
         log(`wrong PIN from ${ip} (${wrongPins}/${MAX_WRONG_PIN})`);
         if (wrongPins >= MAX_WRONG_PIN) {
+          send(429, htmlPage('Locked', '<p class="err">Too many wrong PINs. This link is locked.</p>', nonce), { connection: 'close' });
           settle('locked');
-          return send(429, htmlPage('Locked', '<p class="err">Too many wrong PINs. This link is locked.</p>', nonce));
+          return;
         }
         return send(200, htmlPage('Secret', pinForm(`Wrong PIN. ${MAX_WRONG_PIN - wrongPins} tries left.`), nonce));
       }
@@ -205,13 +260,18 @@ export async function startHumanOffer(opts) {
     }
 
     if (req.method === 'POST' && action === 'reveal') {
-      if (state !== 'unlocked' || !revealNonce) return send(410, htmlPage('Gone', '<p>This link has already been used.</p>', nonce));
+      if (settled || state !== 'unlocked' || !revealNonce) {
+        return send(410, htmlPage('Gone', '<p>This link has already been used.</p>', nonce), { connection: 'close' });
+      }
       let form;
-      try { form = await readBody(req); } catch { res.writeHead(413); return res.end('too large'); }
+      try { form = await readBody(req); } catch { return plain(res, 413, 'too large'); }
+      if (settled || state !== 'unlocked' || !revealNonce) {
+        return send(410, htmlPage('Gone', '<p>This link has already been used.</p>', nonce), { connection: 'close' });
+      }
       const n = Buffer.from(form.get('nonce') || '');
       const rn = Buffer.from(revealNonce);
       if (n.length !== rn.length || !timingSafeEqual(n, rn)) {
-        res.writeHead(403); return res.end('forbidden');
+        return plain(res, 403, 'forbidden');
       }
       state = 'claimed';
       revealNonce = null;
@@ -223,19 +283,30 @@ export async function startHumanOffer(opts) {
           'content-disposition': `attachment; filename="${fileName}"`,
           'content-length': body.length,
           'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
           'x-content-type-options': 'nosniff',
+          connection: 'close',
         });
         res.end(body, () => settle('delivered'));
         return;
       }
       const shown = htmlPage('Secret', `<h1>Secret</h1><p class="note">Shown once. Copy it now.</p>
 <textarea id="secret" readonly>${esc(body.toString('utf8'))}</textarea>
-<p><button type="button" data-copy="secret">Copy</button></p>`, nonce);
+<p><button type="button" data-copy="secret">Copy</button></p>`, nonce, true);
       res.once('finish', () => settle('delivered'));
-      return send(200, shown);
+      return send(200, shown, { connection: 'close' });
     }
 
-    res.writeHead(404); res.end('not found');
+    return plain(res, 404, 'not found');
+  };
+
+  const serverHandler = async (req, res) => {
+    try {
+      await route(req, res);
+    } catch (err) {
+      log(`internal error: ${err.message}`);
+      if (!res.headersSent) plain(res, 500, 'internal error', { connection: 'close' });
+    }
   };
 
   function pinForm(message = '') {
@@ -252,21 +323,42 @@ ${message ? `<p class="err">${esc(message)}</p>` : ''}
     : http.createServer(serverHandler);
   const scheme = server instanceof https.Server ? 'https' : 'http';
 
+  const onAbort = () => settle('failed', { error: 'aborted' });
+
   function settle(outcome, extra = {}) {
     if (settled) return;
     settled = true;
+    state = outcome;
+    revealNonce = null;
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
     log(`transfer ${transferId}: ${outcome}`);
     server.close();
+    server.closeIdleConnections?.();
+    if (outcome !== 'delivered') {
+      setImmediate(() => server.closeAllConnections?.());
+    }
     resolveResult({ outcome, transferId, ...extra });
   }
 
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, host, resolve);
-  });
+  if (signal) {
+    if (signal.aborted) {
+      return { outcome: 'failed', transferId, error: 'aborted' };
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, resolve);
+    });
+  } catch (err) {
+    if (signal) signal.removeEventListener('abort', onAbort);
+    throw err;
+  }
   const addr = server.address();
-  const shownHost = host === '0.0.0.0' || host === '::' ? '<this-machine-address>' : host;
+  const shownHost = formatUrlHost(host);
   const expiresAt = new Date(Date.now() + ttlMs).toISOString();
   timer = setTimeout(() => {
     if (state === 'open' || state === 'unlocked') settle('expired');

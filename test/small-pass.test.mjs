@@ -1,8 +1,9 @@
 // Tests use made-up data only. Run: npm test
 
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -11,6 +12,7 @@ import { startOffer } from '../src/offer.mjs';
 import { fetchTransfer } from '../src/fetch.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'small-pass-test-'));
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const sha = (buf) => createHash('sha256').update(buf).digest('hex');
 
 async function* one(buf) {
@@ -154,4 +156,60 @@ test('the public key alone does not reveal the payload', async () => {
   for await (const f of sealer.frames(one(Buffer.from(marker)))) frames.push(f);
   const full = Buffer.concat([sealer.header, ...frames]);
   assert.equal(full.includes(Buffer.from(marker)), false);
+});
+
+test('a sealer cannot be reused for a second stream', async () => {
+  const recv = generateKeyPair();
+  const sealer = createSealer({ recipientPublicKey: recv.publicKey });
+  for await (const _ of sealer.frames(one(Buffer.from('first')))) { /* consume */ }
+  await assert.rejects(async () => {
+    for await (const _ of sealer.frames(one(Buffer.from('second')))) { /* should fail */ }
+  }, /already used/);
+});
+
+test('a tampered frame final-flag byte (0x00 -> 0x02) is rejected', async () => {
+  const recv = generateKeyPair();
+  const sealer = createSealer({ recipientPublicKey: recv.publicKey });
+  const frames = [];
+  for await (const f of sealer.frames(one(randomBytes(CHUNK_SIZE + 10)))) frames.push(f);
+  assert.equal(frames.length, 2);
+  const tamperedFirst = Buffer.from(frames[0]);
+  assert.equal(tamperedFirst[0], 0);
+  tamperedFirst[0] = 2;
+  const full = Buffer.concat([sealer.header, tamperedFirst, frames[1]]);
+  await assert.rejects(decryptStream(one(full), recv.privateKey, () => {}), /bad final flag/);
+});
+
+test('a keep-alive connection cannot bypass the 5-bad-token lockout', async () => {
+  const recv = generateKeyPair();
+  const { info, result } = await offer({ recipientPublicKey: recv.publicKey, stdinData: Buffer.from('secret') });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const reqOnce = (token) => new Promise((resolve, reject) => {
+    const req = http.get(info.url, { agent, headers: { authorization: `Bearer ${token}` } }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+  });
+  try {
+    for (let i = 0; i < 5; i++) assert.equal(await reqOnce('wrong'), 401);
+    assert.equal((await result).outcome, 'locked');
+    await assert.rejects(async () => {
+      const code = await reqOnce(info.token);
+      if (code === 410) throw new Error('rejected with 410');
+    });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('fetchTransfer rejects cleanly when output parent directory does not exist', async () => {
+  const recv = generateKeyPair();
+  const { info, result } = await offer({ recipientPublicKey: recv.publicKey, stdinData: Buffer.from('x') });
+  const badOut = path.join(dir, 'no-such-subdir', 'out.bin');
+  await assert.rejects(
+    fetchTransfer({ url: info.url, token: info.token, privateKey: recv.privateKey, outPath: badOut }),
+    /ENOENT/,
+  );
+  await result;
 });
