@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Cleartext HTTP is allowed for VPN/LAN transfers where payloads are E2E encrypted and public-key pinned. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

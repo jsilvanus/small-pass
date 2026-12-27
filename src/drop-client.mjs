@@ -109,6 +109,7 @@ export async function sendToDrop({
   base,
   pin,
   session: existingSession,
+  expectedPublicKey,
   source,
   kind,
   name = '',
@@ -126,6 +127,10 @@ export async function sendToDrop({
     throw fatalError(errBody.error || `drop unavailable (${infoRes.status})`);
   }
   const info = await infoRes.json();
+  if (expectedPublicKey && info.publicKey !== expectedPublicKey) {
+    throw fatalError('server publicKey does not match expected publicKey');
+  }
+  const serverPublicKey = expectedPublicKey || info.publicKey;
   const chunkSize = info.chunkSize;
   const size = source.size;
   if (size > info.maxBytes) throw fatalError('too large for this drop');
@@ -153,7 +158,7 @@ export async function sendToDrop({
     size,
   });
 
-  const recv = await crypto.subtle.importKey('spki', unb64(info.publicKey), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const recv = await crypto.subtle.importKey('spki', unb64(serverPublicKey), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
   const shared = await crypto.subtle.deriveBits({ name: 'ECDH', public: recv }, privKey, 256);
   const hkdf = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
   const key = await crypto.subtle.deriveKey(

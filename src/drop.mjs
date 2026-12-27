@@ -438,6 +438,7 @@ export async function startDrop(opts) {
     kind: 'drop',
     transferId,
     url: `${scheme}://${shownHost}:${addr.port}/d/${token}`,
+    publicKey: recvPubB64,
     expiresAt,
     maxBytes,
     allow: [...allowSet],

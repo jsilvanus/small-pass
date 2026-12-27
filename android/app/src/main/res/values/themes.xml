@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SmallPass" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#1F4E9C</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+    </style>
+</resources>

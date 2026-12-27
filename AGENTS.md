@@ -223,7 +223,7 @@ Bash:
 node bin/small-pass.mjs drop --pin-prompt --out-dir ./inbox --host 0.0.0.0 --port 8443 --tls-cert ./cert.pem --tls-key ./key.pem
 ```
 
-`--pin-prompt` asks the PIN on the terminal, so this agent never sees it. `--pin-env <VAR>` reads it from a variable a person set. Run the command in the background. Its first stdout line is JSON with `url`, `transferId` and `expiresAt`. Pass the `url` through chat, and tell the person the PIN in another way.
+`--pin-prompt` asks the PIN on the terminal, so this agent never sees it. `--pin-env <VAR>` reads it from a variable a person set. Run the command in the background. Its first stdout line is JSON with `url`, `publicKey`, `transferId` and `expiresAt`. Pass the `url` (and `publicKey` when using a native client over HTTP/VPN) through chat, and tell the person the PIN in another way.
 
 ### Agent: wait for the result
 

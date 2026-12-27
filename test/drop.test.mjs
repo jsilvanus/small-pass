@@ -245,3 +245,16 @@ test('CLI rejects unknown flags and invalid numeric options cleanly', async () =
   assert.equal(await main(['offer', '--human', '--stdin', '--pin-env', 'NO_SUCH_PIN_VAR', '--ttl', '-5']), 1);
   assert.equal(await main(['drop', '--pin-env', 'NO_SUCH_PIN_VAR', '--port', 'notaport']), 1);
 });
+
+test('drop handoff exposes publicKey and expectedPublicKey rejects mismatches', async () => {
+  const { info, base, result } = await drop();
+  assert.equal(typeof info.publicKey, 'string');
+  assert.ok(info.publicKey.length > 40);
+  await assert.rejects(
+    sendToDrop({ base, pin: PIN, expectedPublicKey: 'wrong-key', source: new Blob(['hi']), kind: 'text' }),
+    /does not match expected publicKey/,
+  );
+  const res = await sendToDrop({ base, pin: PIN, expectedPublicKey: info.publicKey, source: new Blob(['hi']), kind: 'text' });
+  assert.equal(res.status, 'received');
+  assert.equal((await result).outcome, 'received');
+});
