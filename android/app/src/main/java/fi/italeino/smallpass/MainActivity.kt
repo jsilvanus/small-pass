@@ -57,10 +57,33 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-
+        window.setFlags(
+            android.view.WindowManager.LayoutParams.FLAG_SECURE,
+            android.view.WindowManager.LayoutParams.FLAG_SECURE
+        )
         keyPrefs = KeyStorePrefs(this)
-        currentKeyPair = keyPrefs.getOrCreateKeyPair()
+        if (!Lock.available(this)) {
+            Toast.makeText(this, "Set a screen lock (PIN, pattern or fingerprint) first", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+        unlock()
+    }
+
+    private fun unlock() {
+        Lock.prompt(this, onOk = {
+            try {
+                currentKeyPair = keyPrefs.getOrCreateKeyPair()
+                initUi()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Unlock failed: ${e.message}", Toast.LENGTH_LONG).show()
+                finish()
+            }
+        }, onFail = { finish() })
+    }
+
+    private fun initUi() {
+        setContentView(R.layout.activity_main)
 
         val sendPanel = findViewById<LinearLayout>(R.id.sendPanel)
         val receivePanel = findViewById<LinearLayout>(R.id.receivePanel)
@@ -220,9 +243,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<MaterialButton>(R.id.btnRegenKey).setOnClickListener {
-            currentKeyPair = keyPrefs.regenerateKeyPair()
-            renderKey()
-            Toast.makeText(this, "Generated new key (${currentKeyPair.keyId})", Toast.LENGTH_SHORT).show()
+            Lock.prompt(this, onOk = {
+                try {
+                    currentKeyPair = keyPrefs.regenerateKeyPair()
+                    renderKey()
+                    Toast.makeText(this, "Generated new key (${currentKeyPair.keyId})", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Could not make key: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }, onFail = { })
         }
 
         findViewById<MaterialButton>(R.id.btnPasteOfferJson).setOnClickListener {
